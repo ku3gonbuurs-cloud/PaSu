@@ -138,8 +138,8 @@ try{var xr=JSON.parse(localStorage.getItem(RKEY)||'{}');KINDS.forEach(function(k
 function syncRates(){KINDS.forEach(function(k){var l=BASE[k].slice();X[k].forEach(function(r){if(l.indexOf(r)<0)l.push(r)});l.sort(function(a,b){var x=parseFloat(a),y=parseFloat(b);if(isNaN(x)&&isNaN(y))return 0;if(isNaN(x))return 1;if(isNaN(y))return -1;return x-y});RATES[k]=l})}
 syncRates();
 function saveRates(){try{localStorage.setItem(RKEY,JSON.stringify(X))}catch(e){}}
-var ST={fs:'s',limit:0,last:'',cash:null,cashDate:'',loanBase:0,loanBaseDate:''};
-try{var sj=JSON.parse(localStorage.getItem('pachi-set-v1')||'{}');if(sj.fs)ST.fs=sj.fs;ST.limit=Number(sj.limit)||0;ST.last=sj.last||'';ST.cash=(sj.cash===undefined||sj.cash===null)?null:Number(sj.cash);ST.cashDate=sj.cashDate||'';ST.loanBase=Number(sj.loanBase)||0;ST.loanBaseDate=sj.loanBaseDate||''}catch(e){}
+var ST={fs:'s',limit:0,last:'',cash:null,cashDate:'',loanBase:0,loanBaseDate:'',cashLog:[],loanLog:[]};
+try{var sj=JSON.parse(localStorage.getItem('pachi-set-v1')||'{}');if(sj.fs)ST.fs=sj.fs;ST.limit=Number(sj.limit)||0;ST.last=sj.last||'';ST.cash=(sj.cash===undefined||sj.cash===null)?null:Number(sj.cash);ST.cashDate=sj.cashDate||'';ST.loanBase=Number(sj.loanBase)||0;ST.loanBaseDate=sj.loanBaseDate||'';ST.cashLog=Array.isArray(sj.cashLog)?sj.cashLog.slice(0,300):[];ST.loanLog=Array.isArray(sj.loanLog)?sj.loanLog.slice(0,300):[]}catch(e){}
 function saveST(){try{localStorage.setItem('pachi-set-v1',JSON.stringify(ST))}catch(e){}}
 var LKEY='pachi-loans-v1',L=[];
 try{L=JSON.parse(localStorage.getItem(LKEY)||'[]')||[]}catch(e){L=[]}
@@ -241,24 +241,108 @@ function calcField(id,val,txt,msg){
   return '<input type="text" inputmode="decimal" autocomplete="off" id="'+id+'" value="'+esc(v)+'" placeholder="金額、または計算式 (例: 85000-3000)"><div class="ops">'+['+','-','*','/','(',')'].map(function(c){return '<button data-op="'+c+'" data-opfor="'+id+'">'+lab[c]+'</button>'}).join('')+'<button data-op="del" data-opfor="'+id+'">⌫</button></div><div class="sub" id="calc-'+id+'" style="margin-top:4px">'+calcText(v)+'</div>'+(msg?'<div style="color:var(--mi);font-weight:700;margin-top:4px">'+esc(msg)+'</div>':'');
 }
 function loanTotal(){return (ST.loanBase||0)+sum(L.filter(function(l){return l.type!=='repay'}),'amount')-sum(L.filter(function(l){return l.type==='repay'}),'amount')}
-function cashNow(){
-  if(ST.cash===null||ST.cash===undefined)return null;
-  return ST.cash+sum(E.filter(function(e){return e.c}),'amount')+L.filter(function(l){return l.c}).reduce(function(t,l){return t+(l.type==='repay'?1:-1)*(l.dc||0)},0);
-}
 function fmtD(d){return d.slice(0,4)+'/'+Number(d.slice(5,7))+'/'+Number(d.slice(8))}
 function sg(n){return (n<0?'−':'')+Math.abs(n).toLocaleString()}
 function wrRec(list){
   var n=list.length,w=list.filter(function(e){return e.amount>0}).length;
   return n?Math.round(w/n*100)+'% ('+w+'/'+n+'回)':'';
 }
+function evIn(x){return x.c||(ST.cashDate&&x.date>ST.cashDate)}
+function mdOf(d){return Number(d.slice(5,7))+'/'+Number(d.slice(8))}
+function mkRecEv(e){return{t:'r',id:e.id,date:e.date,eff:e.amount,label:mdOf(e.date)+' '+(e.store||'店舗名なし')+'  回収'+e.rec.toLocaleString()+' − 投資'+e.inv.toLocaleString()}}
+function mkLoanEv(l){return{t:'l',id:l.id,date:l.date,eff:(l.type==='repay'?1:-1)*l.dc,label:mdOf(l.date)+' '+(l.type==='repay'?'返してもらった':'貸した')+' '+l.amount.toLocaleString()+'円'+(l.memo?'('+l.memo+')':'')}}
+function runEv(ev,base){ev.sort(function(x,y){return x.date<y.date?-1:x.date>y.date?1:x.id-y.id});var run=base;ev.forEach(function(x){x.before=run;run+=x.eff;x.after=run});return ev}
+function cashNow(){
+  if(ST.cash===null||ST.cash===undefined)return null;
+  return ST.cash+sum(E.filter(evIn),'amount')+L.filter(function(l){return l.dc&&evIn(l)}).reduce(function(t,l){return t+(l.type==='repay'?1:-1)*l.dc},0);
+}
+function cashEvents(){
+  if(ST.cash===null||ST.cash===undefined)return [];
+  var ev=[];
+  E.forEach(function(e){if(evIn(e))ev.push(mkRecEv(e))});
+  L.forEach(function(l){if(l.dc&&evIn(l))ev.push(mkLoanEv(l))});
+  return runEv(ev,ST.cash);
+}
+function periodEvents(base,refs){
+  var ev=[];
+  refs.forEach(function(r){
+    if(r.t==='r'){var e=E.filter(function(x){return x.id===r.id})[0];if(e)ev.push(mkRecEv(e))}
+    else{var l=L.filter(function(x){return x.id===r.id})[0];if(l&&l.dc)ev.push(mkLoanEv(l))}
+  });
+  return runEv(ev,base);
+}
+function matchEv(ev,used){
+  var m=/^(\d+)\/(\d+) (.*?)\s+回収([\d,]+) − 投資([\d,]+)$/.exec(String(ev.label||''));
+  if(m){
+    var mm=Number(m[1]),dd=Number(m[2]),st=m[3]==='店舗名なし'?'':m[3],rc=Number(m[4].replace(/,/g,'')),iv=Number(m[5].replace(/,/g,''));
+    var f=E.filter(function(e){return !used[e.id]&&Number(e.date.slice(5,7))===mm&&Number(e.date.slice(8))===dd&&(e.store||'')===st&&e.rec===rc&&e.inv===iv})[0];
+    if(f){used[f.id]=1;return{t:'r',id:f.id}}
+    return null;
+  }
+  var m2=/^(\d+)\/(\d+) (貸した|返してもらった) ([\d,]+)円(?:\((.*)\))?$/.exec(String(ev.label||''));
+  if(m2){
+    var mm2=Number(m2[1]),dd2=Number(m2[2]),ty=m2[3]==='返してもらった'?'repay':'lend',am=Number(m2[4].replace(/,/g,'')),mo=m2[5]||'';
+    var l=L.filter(function(x){return !used['L'+x.id]&&x.dc&&Number(x.date.slice(5,7))===mm2&&Number(x.date.slice(8))===dd2&&x.type===ty&&x.amount===am&&(x.memo||'')===mo})[0];
+    if(l){used['L'+l.id]=1;return{t:'l',id:l.id}}
+  }
+  return null;
+}
+function migrateCashLog(){
+  var lg=ST.cashLog;if(!lg||!lg.some(function(x){return x.k==='ev'}))return;
+  var res=[],pend=[],used={};
+  lg.forEach(function(x){
+    if(x.k==='ev'){pend.push(x);return}
+    if(pend.length){
+      var refs=(x.ids||[]).slice();
+      pend.slice().reverse().forEach(function(ev){var r=matchEv(ev,used);if(r)refs.push(r)});
+      x.ids=refs;pend=[];
+    }
+    res.push(x);
+  });
+  ST.cashLog=res;saveST();
+}
+function closePeriod(){
+  var cur=cashEvents().map(function(x){return{t:x.t,id:x.id}});
+  if(!ST.cashLog.length&&ST.cash!==null)ST.cashLog.push({d:ST.cashDate||today(),f:'',v:ST.cash});
+  if(ST.cashLog.length&&ST.cashLog[0].k!=='ev')ST.cashLog[0].ids=cur;
+}
+function evRow(label,b,e,a){
+  return '<div class="row" style="padding:7px 0;display:block"><div class="sub" style="font-size:13px">'+esc(label)+'</div><div style="text-align:right;font-size:15px">'+sg(b)+' '+(e<0?'−':'+')+' '+Math.abs(e).toLocaleString()+' = <b>'+sg(a)+'円</b></div></div>';
+}
+function cashLogHtml(){
+  var lg=ST.cashLog||[];if(S.cashEdit)return '';
+  var rows=[];
+  cashEvents().reverse().forEach(function(x){rows.push(evRow(x.label,x.before,x.eff,x.after))});
+  lg.forEach(function(x){
+    if(x.k==='ev'){rows.push(evRow(x.label,x.b,x.e,x.a));return}
+    if(x.ids&&x.ids.length&&x.v!==null)periodEvents(x.v,x.ids).reverse().forEach(function(y){rows.push(evRow(y.label,y.before,y.eff,y.after))});
+    var ex=/[+\-*\/×÷＋－−()（）]/.test(String(x.f||'').replace(/^[-−－]/,''));
+    rows.push('<div class="row" style="padding:7px 0"><div class="l sub" style="font-size:14px;white-space:nowrap">'+fmtD(x.d)+' 入力</div><div class="r" style="white-space:normal;word-break:break-all;font-size:15px">'+(ex?'<span class="sub">'+esc(x.f)+' = </span>':'')+'<b>'+(x.v===null?'解除':sg(x.v)+'円')+'</b>'+(x.p!==undefined&&x.p!==null?'<div class="sub" style="font-size:12px">直前の計算 '+sg(x.p)+'円</div>':'')+'</div></div>');
+  });
+  if(!rows.length)return '';
+  return '<div style="padding-top:4px"><button id="cashlog-toggle" class="tdy2" style="width:100%;text-align:left">'+(S.cashLogOpen?'▾':'▸')+' 現金の履歴 ('+rows.length+'件)</button>'+(S.cashLogOpen?rows.join(''):'')+'</div>';
+}
+function loanLogHtml(){
+  var ev=L.map(function(l){var sgn=l.type==='repay'?-1:1;return{id:l.id,date:l.date,eff:sgn*l.amount,label:mdOf(l.date)+' '+(l.type==='repay'?'返してもらった':'貸した')+' '+l.amount.toLocaleString()+'円'+(l.memo?'('+l.memo+')':'')+(l.dc&&l.c?'  現金'+(l.type==='repay'?'+':'−')+l.dc.toLocaleString()+'円':'')}});
+  runEv(ev,ST.loanBase||0);
+  var lg=ST.loanLog||[],rows=[];
+  ev.slice().reverse().forEach(function(x){rows.push(evRow(x.label,x.before,x.eff,x.after))});
+  lg.forEach(function(x){
+    var ex=/[+\-*\/×÷＋－−()（）]/.test(String(x.f||'').replace(/^[-−－]/,''));
+    rows.push('<div class="row" style="padding:7px 0"><div class="l sub" style="font-size:14px;white-space:nowrap">'+fmtD(x.d)+' 変更</div><div class="r" style="white-space:normal;word-break:break-all;font-size:15px">'+(x.x?'<span class="sub">繰越を解除 → </span>':(ex?'<span class="sub">'+esc(x.f)+' = </span>':''))+'<b>'+sg(x.v)+'円</b>'+(x.p!==undefined&&x.p!==null?'<div class="sub" style="font-size:12px">直前の計算 '+sg(x.p)+'円</div>':'')+'</div></div>');
+  });
+  if(!lg.length&&ST.loanBase)rows.push('<div class="row" style="padding:7px 0"><div class="l sub" style="font-size:14px;white-space:nowrap">'+(ST.loanBaseDate?fmtD(ST.loanBaseDate)+' ':'')+'繰越</div><div class="r"><b>'+sg(ST.loanBase)+'円</b></div></div>');
+  if(!rows.length)return '';
+  return '<div style="padding-top:4px"><button id="loanlog-toggle" class="tdy2" style="width:100%;text-align:left">'+(S.loanLogOpen?'▾':'▸')+' 貸したお金の履歴 ('+rows.length+'件)</button>'+(S.loanLogOpen?rows.join(''):'')+'</div>';
+}
 function monthTotal(a){
   var t=sum(a,'amount'),cn=cashNow(),tot=loanTotal();
   var h='<div class="card" style="padding:10px 14px"><div style="display:flex;justify-content:space-between;align-items:center"><span class="sub" style="font-size:16px">月計</span><b class="'+cls(t)+'" style="font-size:26px">'+yen(t)+'</b></div>';
   var bt='border-top:1px solid var(--line);margin-top:8px;padding-top:8px';
-  if(S.cashEdit)h+='<div style="'+bt+'"><label style="margin-top:0">現在の現金(円・空で解除)</label>'+calcField('f-cash',cn===null?'':cn,S.ctext,S.cmsg)+'<div class="seg" style="margin-top:8px"><button id="cash-save" class="on">保存</button><button id="cash-cancel">キャンセル</button></div><div class="sub" style="margin-top:6px">これから記録する収支は、現金に自動で足し引きされます。貸したお金は、入力するときに現金から引くかを選べます</div></div>';
-  else h+='<div style="'+bt+';display:flex;justify-content:space-between;align-items:center;gap:8px"><span class="sub" style="font-size:16px">現在の現金'+(cn!==null&&ST.cashDate?'<small style="display:block;font-size:12px">'+fmtD(ST.cashDate)+' に入力</small>':'')+'</span><span style="white-space:nowrap"><b style="font-size:22px">'+(cn===null?'未設定':sg(cn)+'円')+'</b> <button id="cash-open" class="tdy2">'+(cn===null?'設定':'変更')+'</button></span></div>';
-  if(S.loanEdit)h+='<div style="'+bt+'"><label style="margin-top:0">貸したお金の累計(円)</label>'+calcField('f-lbase',tot,S.ltext,S.lmsg2)+'<div class="seg" style="margin-top:8px"><button id="lbase-save" class="on">保存</button><button id="lbase-cancel">キャンセル</button></div><div class="sub" style="margin-top:6px">これから記録する貸し借りは、入れた金額に足し引きされます</div></div>';
-  else h+='<div style="'+bt+';display:flex;justify-content:space-between;align-items:center;gap:8px"><span class="sub" style="font-size:16px">貸したお金 累計'+(ST.loanBaseDate?'<small style="display:block;font-size:12px">'+fmtD(ST.loanBaseDate)+' に変更</small>':'')+'</span><span style="white-space:nowrap"><b style="font-size:22px">('+sg(tot)+'円)</b> <button id="lbase-open" class="tdy2">変更</button></span></div>';
+  if(S.cashEdit)h+='<div style="'+bt+'"><label style="margin-top:0">現在の現金(円・空で解除)</label>'+calcField('f-cash',cn===null?'':cn,S.ctext,S.cmsg)+'<label>入力日</label><input type="date" id="f-cashdate" value="'+esc(S.cdate||today())+'"><div class="seg" style="margin-top:8px"><button id="cash-save" class="on">保存</button><button id="cash-cancel">キャンセル</button></div><div class="sub" style="margin-top:6px">これから記録する収支は、現金に自動で足し引きされます。貸したお金は、入力するときに現金から引くかを選べます</div></div>';
+  else h+='<div style="'+bt+';display:flex;justify-content:space-between;align-items:center;gap:8px"><span class="sub" style="font-size:16px">現在の現金'+(cn!==null&&ST.cashDate?'<small style="display:block;font-size:12px">'+fmtD(ST.cashDate)+' に入力</small>':'')+'</span><span style="white-space:nowrap"><b style="font-size:22px">'+(cn===null?'未設定':sg(cn)+'円')+'</b> <button id="cash-open" class="tdy2">'+(cn===null?'設定':'変更')+'</button></span></div>'+cashLogHtml();
+  if(S.loanEdit)h+='<div style="'+bt+'"><label style="margin-top:0">貸したお金の累計(円)</label>'+calcField('f-lbase',tot,S.ltext,S.lmsg2)+'<label>変更日</label><input type="date" id="f-ldate" value="'+esc(S.ldate||today())+'"><div class="seg" style="margin-top:8px"><button id="lbase-save" class="on">保存</button><button id="lbase-cancel">キャンセル</button></div><div class="sub" style="margin-top:6px">これから記録する貸し借りは、入れた金額に足し引きされます</div></div>';
+  else h+='<div style="'+bt+';display:flex;justify-content:space-between;align-items:center;gap:8px"><span class="sub" style="font-size:16px">貸したお金 累計'+(ST.loanBaseDate?'<small style="display:block;font-size:12px">'+fmtD(ST.loanBaseDate)+' に変更</small>':'')+'</span><span style="white-space:nowrap"><b style="font-size:22px">('+sg(tot)+'円)</b> <button id="lbase-open" class="tdy2">変更</button></span></div>'+loanLogHtml();
   return h+'</div>';
 }
 function breakdown(a,title,fn){
@@ -503,7 +587,7 @@ function viewAn(){
   var t=[['mo','月計'],['yr','年計'],['all','生涯']],v=S.an==='yr'?viewYr():S.an==='all'?viewAll():viewMo();
   return '<div class="seg" style="margin-bottom:12px">'+t.map(function(x){return '<button data-an="'+x[0]+'" class="'+((S.an||'mo')===x[0]?'on':'')+'">'+x[1]+'</button>'}).join('')+'</div>'+v;
 }
-function payload(){return JSON.stringify({app:'pachi-balance',version:1,exported:today(),rates:X,limit:ST.limit,cash:ST.cash,cashDate:ST.cashDate,loans:L,loanBase:ST.loanBase,loanBaseDate:ST.loanBaseDate,entries:E})}
+function payload(){return JSON.stringify({app:'pachi-balance',version:1,exported:today(),rates:X,limit:ST.limit,cash:ST.cash,cashDate:ST.cashDate,loans:L,loanLog:ST.loanLog,cashLog:ST.cashLog,loanBase:ST.loanBase,loanBaseDate:ST.loanBaseDate,entries:E})}
 function setMsg(t){S.msg=t;var m=document.getElementById('msg');if(m)m.textContent=t}
 function viewData(){
   var h=bkBanner(true)+'<div class="card"><h2>書き出し(今の端末で)</h2><div class="sub">'+E.length+'件の記録をバックアップします。<br>最後の書き出し: '+(ST.last||'まだありません')+'</div>';
@@ -539,7 +623,10 @@ function doImport(replace){
   else{var ids={};E.forEach(function(e){ids[e.id]=1});var add=0;list.forEach(function(c){if(!ids[c.id]){ids[c.id]=1;c.c=0;E.push(c);add++}});S.msg=add+'件を追加しました(重複'+(list.length-add)+'件は除外)'}
   if(bad)S.msg+=' / 形式不正'+bad+'件は無視';
   if(o&&typeof o.cash==='number'&&(replace||ST.cash===null)){ST.cash=o.cash;ST.cashDate=o.cashDate||'';saveST()}
+  if(o&&Array.isArray(o.cashLog)&&(replace||!ST.cashLog.length)){ST.cashLog=o.cashLog.filter(function(x){return x&&(x.k==='ev'||/^\d{4}-\d{2}-\d{2}$/.test(x.d||''))}).map(function(x){return x.k==='ev'?{k:'ev',label:String(x.label||'').slice(0,120),b:Number(x.b)||0,e:Number(x.e)||0,a:Number(x.a)||0}:{d:x.d,f:String(x.f||'').slice(0,80),v:(typeof x.v==='number')?x.v:null,p:(typeof x.p==='number')?x.p:null,ids:Array.isArray(x.ids)?x.ids.filter(function(r){return r&&(r.t==='r'||r.t==='l')&&Number(r.id)}).map(function(r){return{t:r.t,id:Number(r.id)}}):undefined}}).slice(0,300);saveST()}
   if(o&&typeof o.loanBase==='number'&&(replace||!ST.loanBase)){ST.loanBase=o.loanBase;ST.loanBaseDate=o.loanBaseDate||'';saveST()}
+  if(o&&Array.isArray(o.loanLog)&&(replace||!ST.loanLog.length)){ST.loanLog=o.loanLog.filter(function(x){return x&&/^\d{4}-\d{2}-\d{2}$/.test(x.d||'')&&typeof x.v==='number'}).map(function(x){return{d:x.d,f:String(x.f||'').slice(0,80),v:x.v,p:(typeof x.p==='number')?x.p:null,x:x.x?1:0}}).slice(0,300);saveST()}
+  migrateCashLog();
   if(o&&Array.isArray(o.loans)){
     var nl=[];o.loans.forEach(function(x,i){if(x&&/^\d{4}-\d{2}-\d{2}$/.test(x.date||'')){var am2=Math.abs(parseInt(x.amount,10)||0);if(am2)nl.push({id:Number(x.id)||Date.now()+i,date:x.date,amount:am2,type:x.type==='repay'?'repay':'lend',memo:String(x.memo||'').slice(0,100),dc:Math.max(0,Math.min(am2,parseInt(x.dc,10)||0)),c:x.c?1:0})}});
     if(replace){L=nl}else{var li={};L.forEach(function(x){li[x.id]=1});nl.forEach(function(x){if(!li[x.id]){li[x.id]=1;x.c=0;L.push(x)}})}
@@ -623,9 +710,9 @@ document.addEventListener('click',function(ev){
   if(d.delrate){readForm();var kk=S.f.kind;X[kk]=X[kk].filter(function(r){return r!==d.delrate});syncRates();saveRates();if(S.f.rate===d.delrate)S.f.rate=DEF[kk];return render()}
   if(d.rate){readForm();S.f.rate=(S.f.kind==='other'&&S.f.rate===d.rate)?'':d.rate;return render()}
   if(b.id==='undo'){if(S.undo){E.push(S.undo);S.sel=S.undo.date;S.ym=S.undo.date.slice(0,7);S.undo=null;clearTimeout(S.undoT);save()}return render()}
-  if(b.id==='lbase-open'){S.loanEdit=true;S.ltext=null;S.lmsg2='';render();var lbi=document.getElementById('f-lbase');if(lbi)lbi.focus();return}
+  if(b.id==='lbase-open'){S.loanEdit=true;S.ltext=null;S.lmsg2='';S.ldate=today();render();var lbi=document.getElementById('f-lbase');if(lbi)lbi.focus();return}
   if(b.id==='lbase-cancel'){S.loanEdit=false;S.ltext=null;S.lmsg2='';return render()}
-  if(b.id==='lbase-save'){var lv=g('f-lbase').trim(),net=sum(L.filter(function(l){return l.type!=='repay'}),'amount')-sum(L.filter(function(l){return l.type==='repay'}),'amount');if(lv===''){if(ST.loanBase){ST.loanBase=0;ST.loanBaseDate=today()}}else{var ln2=evalExpr(lv);if(ln2===null){S.ltext=lv;S.lmsg2='式が正しくありません';return render()}var nb=ln2-net;if(nb!==ST.loanBase){ST.loanBase=nb;ST.loanBaseDate=today()}}saveST();S.loanEdit=false;S.ltext=null;S.lmsg2='';return render()}
+  if(b.id==='lbase-save'){var lv=g('f-lbase').trim(),ld3=g('f-ldate'),net=sum(L.filter(function(l){return l.type!=='repay'}),'amount')-sum(L.filter(function(l){return l.type==='repay'}),'amount');if(!/^\d{4}-\d{2}-\d{2}$/.test(ld3||''))ld3=today();if(lv===''){if(ST.loanBase){ST.loanLog.unshift({d:ld3,f:'',v:net,p:net+ST.loanBase,x:1});ST.loanBase=0;ST.loanBaseDate=ld3}}else{var ln2=evalExpr(lv);if(ln2===null){S.ltext=lv;S.ldate=ld3;S.lmsg2='式が正しくありません';return render()}var nb=ln2-net;if(nb!==ST.loanBase||ld3!==ST.loanBaseDate){ST.loanLog.unshift({d:ld3,f:lv.slice(0,80),v:ln2,p:net+(ST.loanBase||0)});ST.loanBase=nb;ST.loanBaseDate=ld3}}ST.loanLog=ST.loanLog.slice(0,300);saveST();S.loanEdit=false;S.ltext=null;S.lmsg2='';return render()}
   if(b.id==='open-loan'){closeForm();S.loanForm=true;render();var la=document.getElementById('l-amt');if(la)la.scrollIntoView({block:'center'});return}
   if(d.ltype){readLoan();S.lf.type=d.ltype;return render()}
   if(d.ldm){readLoan();S.lf.dmode=d.ldm;return render()}
@@ -634,9 +721,11 @@ document.addEventListener('click',function(ev){
   if(d.eloan){var lx=L.filter(function(x){return String(x.id)===d.eloan})[0];if(!lx)return;closeForm();S.ledit=lx.id;S.loanForm=true;S.lf={type:lx.type,amt:lx.amount,memo:lx.memo||'',date:lx.date,dmode:!lx.dc?'none':lx.dc>=lx.amount?'all':'part',dpart:lx.dc&&lx.dc<lx.amount?lx.dc:''};S.sel=lx.date;S.ym=lx.date.slice(0,7);render();var l2=document.getElementById('l-amt');if(l2)l2.scrollIntoView({block:'center'});return}
   if(d.dloan){if(String(S.delArm)==='L'+d.dloan){S.delArm=null;L=L.filter(function(x){return String(x.id)!==d.dloan});saveL();render()}else{S.delArm='L'+d.dloan;render()}return}
   if(d.op){var oi=document.getElementById(d.opfor);if(oi){var p0=oi.selectionStart==null?oi.value.length:oi.selectionStart,p1=oi.selectionEnd==null?p0:oi.selectionEnd,np=p0;if(d.op==='del'){if(p1>p0){oi.value=oi.value.slice(0,p0)+oi.value.slice(p1)}else if(p0>0){oi.value=oi.value.slice(0,p0-1)+oi.value.slice(p0);np=p0-1}}else{oi.value=oi.value.slice(0,p0)+d.op+oi.value.slice(p1);np=p0+1}oi.focus();if(oi.setSelectionRange)oi.setSelectionRange(np,np);calcPrev(d.opfor)}return}
-  if(b.id==='cash-open'){S.cashEdit=true;S.ctext=null;S.cmsg='';render();var ci=document.getElementById('f-cash');if(ci)ci.focus();return}
+  if(b.id==='loanlog-toggle'){S.loanLogOpen=!S.loanLogOpen;return render()}
+  if(b.id==='cashlog-toggle'){S.cashLogOpen=!S.cashLogOpen;return render()}
+  if(b.id==='cash-open'){S.cashEdit=true;S.ctext=null;S.cmsg='';S.cdate=today();render();var ci=document.getElementById('f-cash');if(ci)ci.focus();return}
   if(b.id==='cash-cancel'){S.cashEdit=false;S.ctext=null;S.cmsg='';return render()}
-  if(b.id==='cash-save'){var cv=g('f-cash').trim(),raw=cashNow();if(cv===''){ST.cash=null;ST.cashDate=''}else{var cn2=evalExpr(cv);if(cn2===null){S.ctext=cv;S.cmsg='式が正しくありません';return render()}if(cn2!==raw){ST.cash=cn2;ST.cashDate=today();E.forEach(function(e){e.c=0});L.forEach(function(l){l.c=0});save();saveL()}}saveST();S.cashEdit=false;S.ctext=null;S.cmsg='';return render()}
+  if(b.id==='cash-save'){var cv=g('f-cash').trim(),raw=cashNow(),cd=g('f-cashdate');if(!/^\d{4}-\d{2}-\d{2}$/.test(cd||''))cd=today();if(cv===''){if(ST.cash!==null){closePeriod();ST.cashLog.unshift({d:cd,f:'',v:null,p:raw})}ST.cash=null;ST.cashDate=''}else{var cn2=evalExpr(cv);if(cn2===null){S.ctext=cv;S.cdate=cd;S.cmsg='式が正しくありません';return render()}if(cn2!==raw||cd!==ST.cashDate){closePeriod();ST.cashLog.unshift({d:cd,f:cv.slice(0,80),v:cn2,p:raw});ST.cash=cn2;ST.cashDate=cd;E.forEach(function(e){e.c=0});L.forEach(function(l){l.c=0});save();saveL()}}ST.cashLog=ST.cashLog.slice(0,300);saveST();S.cashEdit=false;S.ctext=null;S.cmsg='';return render()}
   if(d.orate){S.openRate=(S.openRate===d.orate)?null:d.orate;return render()}
   if(d.sg!==undefined){var si=document.getElementById('f-store');if(si)si.value=d.sg;S.f.store=d.sg;var sg=document.getElementById('sugg');if(sg)sg.innerHTML='';return}
   if(d.store){readForm();S.f.store=(S.f.store===d.store)?'':d.store;return render()}
@@ -672,6 +761,7 @@ document.addEventListener('click',function(ev){
     save();S.fmsg='';S.edit=null;S.form=false;S.ym=r.date.slice(0,7);S.sel=r.date;S.f={store:r.store,kind:r.kind,rate:r.rate,inv:'',rec:'',memo:''};render();
   }
 });
+migrateCashLog();
 render();
 </script>
 </body>
