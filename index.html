@@ -320,20 +320,21 @@ function cashLogHtml(){
     rows.push('<div class="row" style="padding:7px 0"><div class="l sub" style="font-size:14px;white-space:nowrap">'+fmtD(x.d)+' 入力</div><div class="r" style="white-space:normal;word-break:break-all;font-size:15px">'+(ex?'<span class="sub">'+esc(x.f)+' = </span>':'')+'<b>'+(x.v===null?'解除':sg(x.v)+'円')+'</b>'+(x.p!==undefined&&x.p!==null?'<div class="sub" style="font-size:12px">直前の計算 '+sg(x.p)+'円</div>':'')+'</div></div>');
   });
   if(!rows.length)return '';
-  return '<div style="padding-top:4px"><button id="cashlog-toggle" class="tdy2" style="width:100%;text-align:left">'+(S.cashLogOpen?'▾':'▸')+' 現金の履歴 ('+rows.length+'件)</button>'+(S.cashLogOpen?rows.join(''):'')+'</div>';
+  return '<div style="padding-top:4px"><button id="cashlog-toggle" class="tdy2" style="width:100%;text-align:left">'+(S.cashLogOpen?'▾':'▸')+' 現金の履歴 ('+(rows.length>5?'直近5件':rows.length+'件')+')</button>'+(S.cashLogOpen?rows.slice(0,5).join(''):'')+'</div>';
 }
 function loanLogHtml(){
   var ev=L.map(function(l){var sgn=l.type==='repay'?-1:1;return{id:l.id,date:l.date,eff:sgn*l.amount,label:mdOf(l.date)+' '+(l.type==='repay'?'返してもらった':'貸した')+' '+l.amount.toLocaleString()+'円'+(l.memo?'('+l.memo+')':'')+(l.dc&&l.c?'  現金'+(l.type==='repay'?'+':'−')+l.dc.toLocaleString()+'円':'')}});
   runEv(ev,ST.loanBase||0);
-  var lg=ST.loanLog||[],rows=[];
-  ev.slice().reverse().forEach(function(x){rows.push(evRow(x.label,x.before,x.eff,x.after))});
-  lg.forEach(function(x){
+  var lg=ST.loanLog||[],items=[];
+  ev.forEach(function(x){items.push({k:x.date+'~1~'+String(x.id).padStart(16,'0'),h:evRow(x.label,x.before,x.eff,x.after)})});
+  lg.forEach(function(x,i){
     var ex=/[+\-*\/×÷＋－−()（）]/.test(String(x.f||'').replace(/^[-−－]/,''));
-    rows.push('<div class="row" style="padding:7px 0"><div class="l sub" style="font-size:14px;white-space:nowrap">'+fmtD(x.d)+' 変更</div><div class="r" style="white-space:normal;word-break:break-all;font-size:15px">'+(x.x?'<span class="sub">繰越を解除 → </span>':(ex?'<span class="sub">'+esc(x.f)+' = </span>':''))+'<b>'+sg(x.v)+'円</b>'+(x.p!==undefined&&x.p!==null?'<div class="sub" style="font-size:12px">直前の計算 '+sg(x.p)+'円</div>':'')+'</div></div>');
+    items.push({k:x.d+'~0~'+String(1000000-i).padStart(16,'0'),h:'<div class="row" style="padding:7px 0"><div class="l sub" style="font-size:14px;white-space:nowrap">'+fmtD(x.d)+' 変更</div><div class="r" style="white-space:normal;word-break:break-all;font-size:15px">'+(x.x?'<span class="sub">繰越を解除 → </span>':(ex?'<span class="sub">'+esc(x.f)+' = </span>':''))+'<b>'+sg(x.v)+'円</b>'+(x.p!==undefined&&x.p!==null?'<div class="sub" style="font-size:12px">直前の計算 '+sg(x.p)+'円</div>':'')+'</div></div>'});
   });
-  if(!lg.length&&ST.loanBase)rows.push('<div class="row" style="padding:7px 0"><div class="l sub" style="font-size:14px;white-space:nowrap">'+(ST.loanBaseDate?fmtD(ST.loanBaseDate)+' ':'')+'繰越</div><div class="r"><b>'+sg(ST.loanBase)+'円</b></div></div>');
-  if(!rows.length)return '';
-  return '<div style="padding-top:4px"><button id="loanlog-toggle" class="tdy2" style="width:100%;text-align:left">'+(S.loanLogOpen?'▾':'▸')+' 貸したお金の履歴 ('+rows.length+'件)</button>'+(S.loanLogOpen?rows.join(''):'')+'</div>';
+  if(!lg.length&&ST.loanBase)items.push({k:(ST.loanBaseDate||'0000-00-00')+'~0~0',h:'<div class="row" style="padding:7px 0"><div class="l sub" style="font-size:14px;white-space:nowrap">'+(ST.loanBaseDate?fmtD(ST.loanBaseDate)+' ':'')+'繰越</div><div class="r"><b>'+sg(ST.loanBase)+'円</b></div></div>'});
+  if(!items.length)return '';
+  items.sort(function(x,y){return x.k<y.k?1:x.k>y.k?-1:0});
+  return '<div style="padding-top:4px"><button id="loanlog-toggle" class="tdy2" style="width:100%;text-align:left">'+(S.loanLogOpen?'▾':'▸')+' 貸したお金の履歴 ('+(items.length>5?'直近5件':items.length+'件')+')</button>'+(S.loanLogOpen?items.slice(0,5).map(function(x){return x.h}).join(''):'')+'</div>';
 }
 function monthTotal(a){
   var t=sum(a,'amount'),cn=cashNow(),tot=loanTotal();
